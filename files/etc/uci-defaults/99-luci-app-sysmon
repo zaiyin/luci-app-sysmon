@@ -1,0 +1,11 @@
+#!/bin/sh
+# Daftarkan sysmon ke ucitrack supaya Save & Apply di LuCI me-reload
+# /etc/init.d/sysmon (sinkronkan cron snapshot dengan opsi enabled).
+uci -q batch <<-EOF
+	delete ucitrack.@sysmon[0]
+	add ucitrack sysmon
+	set ucitrack.@sysmon[-1].init='sysmon'
+	commit ucitrack
+EOF
+mkdir -p /etc/sysmon
+exit 0
