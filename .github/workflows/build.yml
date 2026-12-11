@@ -1,0 +1,118 @@
+name: Build
+
+# luci-app-sysmon hanya berisi shell + JS + JSON (tanpa kode
+# terkompilasi), jadi paketnya architecture-independent: satu .ipk
+# (arch "all") untuk OpenWrt <= 24.10 dan satu .apk (arch "noarch")
+# untuk OpenWrt 25.12+ mencakup SEMUA arsitektur router.
+# Matrix di bawah adalah per VERSI OpenWrt, bukan per arsitektur.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Tes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sintaks shell (sh -n)
+        run: |
+          for f in files/etc/init.d/sysmon \
+                   files/etc/uci-defaults/99-luci-app-sysmon \
+                   files/usr/libexec/sysmon/*.sh \
+                   scripts/build-apk.sh \
+                   test/test-sysmon.sh; do
+            sh -n "$f" || exit 1
+          done
+          echo "sh -n: semua lolos"
+
+      - name: Sintaks JS (node --check)
+        run: |
+          for f in files/www/luci-static/resources/view/sysmon/*.js; do
+            node --check "$f" || exit 1
+          done
+          echo "node --check: semua lolos"
+
+      - name: JSON menu + ACL valid
+        run: |
+          jq -e . files/usr/share/luci/menu.d/luci-app-sysmon.json >/dev/null
+          jq -e . files/usr/share/rpcd/acl.d/luci-app-sysmon.json >/dev/null
+          echo "JSON: valid"
+
+      - name: Tes fungsional
+        run: sh test/test-sysmon.sh
+
+  build:
+    name: Build OpenWrt ${{ matrix.openwrt }}
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # OpenWrt 23.05 / 24.10: opkg -> .ipk
+          - openwrt: "23.05"
+            arch: x86_64-23.05.5
+            ext: ipk
+          - openwrt: "24.10"
+            arch: x86_64-24.10.2
+            ext: ipk
+          # OpenWrt 25.12+: apk -> .apk
+          - openwrt: "25.12"
+            arch: x86_64-25.12.6
+            ext: apk
+    steps:
+      # gh-action-sdk memperlakukan workspace sebagai feed OpenWrt,
+      # jadi paket harus berada di subdirektori bernama paketnya:
+      # <workspace>/luci-app-sysmon/Makefile
+      - uses: actions/checkout@v4
+        with:
+          path: luci-app-sysmon
+
+      - name: Build via OpenWrt SDK resmi
+        uses: openwrt/gh-action-sdk@main
+        env:
+          ARCH: ${{ matrix.arch }}
+          FEEDNAME: sysmon
+          PACKAGES: luci-app-sysmon
+          NO_SHFMT_CHECK: "1"
+          INDEX: "0"
+
+      - name: Kumpulkan paket
+        run: |
+          set -eu
+          ver=$(sed -n 's/^PKG_VERSION:=//p' luci-app-sysmon/Makefile)
+          rel=$(sed -n 's/^PKG_RELEASE:=//p' luci-app-sysmon/Makefile)
+          mkdir -p dist
+          found=0
+          for f in $(find bin/packages -name "luci-app-sysmon*.${{ matrix.ext }}" -type f); do
+            if [ "${{ matrix.ext }}" = "ipk" ]; then
+              out="dist/luci-app-sysmon_${ver}-r${rel}-openwrt${{ matrix.openwrt }}_all.ipk"
+            else
+              out="dist/luci-app-sysmon-${ver}-r${rel}-openwrt${{ matrix.openwrt }}_noarch.apk"
+            fi
+            cp "$f" "$out"
+            echo "hasil: $f -> $out"
+            found=1
+          done
+          [ "$found" = "1" ] || { echo "ERROR: tidak ada paket .${{ matrix.ext }} di bin/packages"; find bin -type f | head -50; exit 1; }
+          ls -la dist/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luci-app-sysmon-openwrt${{ matrix.openwrt }}
+          path: dist/*
+
+      - name: Lampirkan ke release (khusus tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
