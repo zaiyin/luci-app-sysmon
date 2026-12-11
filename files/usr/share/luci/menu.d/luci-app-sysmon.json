@@ -1,0 +1,1 @@
+{"admin/status/sysmon":{"action":{"type":"firstchild"},"order":60,"title":"SysMon"},"admin/status/sysmon/settings":{"action":{"path":"sysmon/settings","type":"view"},"order":20,"title":"Pengaturan"},"admin/status/sysmon/status":{"action":{"path":"sysmon/status","type":"view"},"order":10,"title":"Status"}}
