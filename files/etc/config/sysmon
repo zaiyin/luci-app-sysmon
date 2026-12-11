@@ -1,0 +1,15 @@
+# SysMon — monitor sistem & trafik ringan (alternatif simpel luci-app-netdata)
+# Pengaturan lewat LuCI: Status -> SysMon -> Pengaturan.
+
+config global 'global'
+	option enabled '1'
+	# Interval refresh halaman status (detik).
+	option refresh_interval '2'
+
+config interfaces 'interfaces'
+	# Interface yang ditampilkan di halaman status.
+	# Kosong (tidak ada list show) = tampilkan semua kecuali lo.
+	# Contoh:
+	#	list show 'br-lan'
+	#	list show 'wwan0'
+	#	list show 'eth1.20'
