@@ -1,0 +1,91 @@
+#!/bin/sh /etc/rc.common
+# SysMon: snapshot pemakaian data tiap menit via cron.
+# Service ini membaca /proc dan menulis /etc/sysmon/ — tidak mengubah
+# jaringan/firewall/DNS. Satu-satunya pengaturan sistem yang disentuh:
+# net.netfilter.nf_conntrack_acct dinyalakan (bila masih 0) supaya
+# conntrack mencatat byte per flow untuk kecepatan/pemakaian per
+# client; dipersist lewat /etc/sysctl.d/99-sysmon.conf. Stop TIDAK
+# mematikannya lagi (tool lain mungkin bergantung padanya); file
+# sysctl.d dihapus saat paket di-uninstall.
+
+START=95
+STOP=10
+
+CRON_FILE=/etc/crontabs/root
+CRON_LINE='* * * * * /usr/libexec/sysmon/sysmon-snapshot.sh >/dev/null 2>&1 # luci-app-sysmon'
+CRON_MARK='# luci-app-sysmon'
+
+sysmon_is_enabled() {
+	[ "$(uci -q get sysmon.global.enabled 2>/dev/null)" != "0" ]
+}
+
+cron_remove() {
+	[ -f "$CRON_FILE" ] || return 0
+	if grep -qF "$CRON_MARK" "$CRON_FILE" 2>/dev/null; then
+		grep -vF "$CRON_MARK" "$CRON_FILE" > "$CRON_FILE.sysmon-tmp" 2>/dev/null
+		mv "$CRON_FILE.sysmon-tmp" "$CRON_FILE"
+		chmod 600 "$CRON_FILE" 2>/dev/null
+	fi
+}
+
+cron_ensure() {
+	mkdir -p /etc/crontabs 2>/dev/null
+	touch "$CRON_FILE" 2>/dev/null || return 0
+	if ! grep -qF "$CRON_MARK" "$CRON_FILE" 2>/dev/null; then
+		printf '%s\n' "$CRON_LINE" >> "$CRON_FILE"
+		chmod 600 "$CRON_FILE" 2>/dev/null
+	fi
+}
+
+cron_reload() {
+	/etc/init.d/cron enable 2>/dev/null
+	/etc/init.d/cron restart 2>/dev/null || /etc/init.d/cron start 2>/dev/null
+}
+
+acct_ensure() {
+	local cur
+	cur="$(cat /proc/sys/net/netfilter/nf_conntrack_acct 2>/dev/null)"
+	if [ "$cur" = "0" ]; then
+		echo 1 > /proc/sys/net/netfilter/nf_conntrack_acct 2>/dev/null
+		logger -t sysmon "nf_conntrack_acct dinyalakan untuk statistik per client" 2>/dev/null
+	fi
+	# Persist melewati reboot (ditulis ulang bila hilang, mis. habis
+	# upgrade paket yang sempat menghapusnya).
+	if [ ! -f /etc/sysctl.d/99-sysmon.conf ]; then
+		mkdir -p /etc/sysctl.d 2>/dev/null
+		printf 'net.netfilter.nf_conntrack_acct=1\n' \
+			> /etc/sysctl.d/99-sysmon.conf 2>/dev/null
+	fi
+}
+
+start() {
+	mkdir -p /etc/sysmon 2>/dev/null
+	if sysmon_is_enabled; then
+		acct_ensure
+		cron_ensure
+		cron_reload
+		# Baseline langsung, supaya bucket hari ini mulai terisi
+		# sejak service dinyalakan (bukan menunggu menit berikutnya).
+		/usr/libexec/sysmon/sysmon-snapshot.sh 2>/dev/null
+	else
+		cron_remove
+		cron_reload
+	fi
+}
+
+stop() {
+	cron_remove
+	cron_reload
+}
+
+reload() {
+	start
+}
+
+boot() {
+	# Counter conntrack reset saat reboot: sesi client lama tidak
+	# bermakna, mulai dari nol. (Hanya di boot, bukan tiap start/reload,
+	# supaya Save & Apply tidak mereset sesi yang sedang jalan.)
+	rm -f /etc/sysmon/clients.tsv /tmp/sysmon-client-sample.tsv 2>/dev/null
+	start
+}
